@@ -77,11 +77,17 @@ try {
   problems.push(`内联后的 JS 解析失败：${error instanceof Error ? error.message : String(error)}`)
 }
 
-const licenseFiles = ['LICENSE', 'licenses/vue.txt', 'licenses/pinyin-pro.txt', 'licenses/vite.txt']
-const notices = licenseFiles.map((file) => readFileSync(resolve(ROOT, file), 'utf8').trim()).join('\n\n')
-out = out.replace(/<!doctype html>/i, (doctype) => `${doctype}\n<!--\n${notices}\n-->\n`)
-const target = resolve(DIR, 'xiaohe-copy-trainer.html')
+const licenses = [
+  'LICENSE', 'licenses/wubi86-jidian.txt', 'licenses/hanziDB.txt', 'licenses/jieba.txt', 'node_modules/vue/LICENSE', 'node_modules/pinyin-pro/LICENSE',
+].map((file) => readFileSync(resolve(ROOT, file), 'utf8').trim())
+licenses.push(readFileSync(resolve(ROOT, 'node_modules/vite/LICENSE.md'), 'utf8')
+  .split('# Licenses of bundled dependencies')[0].trim())
+out = out.replace(/<!doctype html>/i, (doctype) => `${doctype}\n<!--\n${licenses.join('\n\n')}\n-->\n`)
+
+const target = resolve(DIR, '双拼练习-单文件版.html')
 writeFileSync(target, out, 'utf8')
+// 同时给一份纯英文名的，方便命令行 / file:// URL 里引用（中文名要转义）
+writeFileSync(resolve(DIR, 'shuangpin-offline.html'), out, 'utf8')
 const size = statSync(target).size
 
 console.log(`✅ 已生成单文件版：${target}`)

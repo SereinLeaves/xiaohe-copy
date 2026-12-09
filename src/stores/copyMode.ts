@@ -18,17 +18,20 @@ import {
   buildCopyDocument,
   calcCopyCpm,
   calcCopyKeyAccuracy,
+  canAutoCommitCopyCode,
   countCopyHanzi,
   createEmptyCopyStats,
   getCopyHintState,
   isCopyCodeReady,
   normalizeRawText,
+  preferredCopyEncoding,
   topCodeErrors,
   type CopyArticleStats,
   type CopyDocument,
   type CopyGuideLevel,
   type CopyOverride,
   type CopyPhase,
+  type CopySchemeId,
 } from '../core/copy.ts'
 import { codeToLetter } from '../core/keys.ts'
 import { sound } from '../core/sound.ts'
@@ -44,17 +47,21 @@ const ACTIVE_ID_STORAGE_KEY = 'shuangpin.copy.active.v1'
 const DAILY_STORAGE_KEY = 'shuangpin.copy.daily.v1'
 const GUIDE_STORAGE_KEY = 'shuangpin.copy.guide.v1'
 
-export interface CopyArticleRecord {
-  id: string
-  title: string
-  rawText: string
+export interface CopyProgress {
   cursor: number
   maxReachedCursor: number
   halfCode: string[]
   overrides: Record<number, CopyOverride>
   stats: CopyArticleStats
-  createdAt: number
   updatedAt: number
+}
+
+export interface CopyArticleRecord extends CopyProgress {
+  id: string
+  title: string
+  rawText: string
+  createdAt: number
+  wubi86?: CopyProgress
 }
 
 export interface DailyProgress {
@@ -86,20 +93,26 @@ export function getLocalDateKey(now = new Date()): string {
   return `${y}-${m}-${d}`
 }
 
-function createArticleRecord(title: string, rawText: string, id?: string): CopyArticleRecord {
-  const now = Date.now()
-  const normalized = normalizeRawText(rawText)
+function createProgress(now = Date.now()): CopyProgress {
   return {
-    id: id ?? `copy-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-    title: title.trim() || shortLabel(normalized, 16) || '未命名文本',
-    rawText: normalized,
     cursor: 0,
     maxReachedCursor: 0,
     halfCode: [],
     overrides: {},
     stats: createEmptyCopyStats(),
-    createdAt: now,
     updatedAt: now,
+  }
+}
+
+function createArticleRecord(title: string, rawText: string, id?: string): CopyArticleRecord {
+  const now = Date.now()
+  const normalized = normalizeRawText(rawText)
+  return {
+    ...createProgress(now),
+    id: id ?? `copy-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    title: title.trim() || shortLabel(normalized, 16) || '未命名文本',
+    rawText: normalized,
+    createdAt: now,
   }
 }
 
@@ -140,6 +153,20 @@ export function serializeArticles(list: readonly CopyArticleRecord[]): string {
   return JSON.stringify(list)
 }
 
+function sanitizeProgress(record: Partial<CopyProgress>): CopyProgress {
+  const cursor = typeof record.cursor === 'number' && record.cursor >= 0 ? Math.floor(record.cursor) : 0
+  return {
+    cursor,
+    maxReachedCursor: typeof record.maxReachedCursor === 'number' && record.maxReachedCursor >= cursor
+      ? Math.floor(record.maxReachedCursor) : cursor,
+    halfCode: Array.isArray(record.halfCode)
+      ? record.halfCode.filter((key) => typeof key === 'string' && /^Key[A-Z]$/.test(key)).slice(0, 4) : [],
+    overrides: sanitizeOverrides(record.overrides),
+    stats: sanitizeStats(record.stats),
+    updatedAt: typeof record.updatedAt === 'number' ? record.updatedAt : Date.now(),
+  }
+}
+
 export function deserializeArticles(raw: string | null): CopyArticleRecord[] {
   if (!raw) return []
   try {
@@ -150,25 +177,13 @@ export function deserializeArticles(raw: string | null): CopyArticleRecord[] {
       if (typeof item !== 'object' || item === null) continue
       const r = item as Partial<CopyArticleRecord>
       if (typeof r.id !== 'string' || typeof r.rawText !== 'string') continue
-      const cursor = typeof r.cursor === 'number' && r.cursor >= 0 ? Math.floor(r.cursor) : 0
-      const maxReached =
-        typeof r.maxReachedCursor === 'number' && r.maxReachedCursor >= cursor
-          ? Math.floor(r.maxReachedCursor)
-          : cursor
-      const halfCode = Array.isArray(r.halfCode)
-        ? r.halfCode.filter((c): c is string => typeof c === 'string')
-        : []
       out.push({
+        ...sanitizeProgress(r),
         id: r.id,
         title: typeof r.title === 'string' && r.title.trim() ? r.title : shortLabel(r.rawText, 16),
         rawText: normalizeRawText(r.rawText),
-        cursor,
-        maxReachedCursor: maxReached,
-        halfCode,
-        overrides: sanitizeOverrides(r.overrides),
-        stats: sanitizeStats(r.stats),
         createdAt: typeof r.createdAt === 'number' ? r.createdAt : Date.now(),
-        updatedAt: typeof r.updatedAt === 'number' ? r.updatedAt : Date.now(),
+        wubi86: r.wubi86 && typeof r.wubi86 === 'object' ? sanitizeProgress(r.wubi86) : undefined,
       })
     }
     return out
@@ -274,16 +289,26 @@ export const activeArticle = computed<CopyArticleRecord | undefined>(() =>
   copyArticles.value.find((a) => a.id === activeCopyArticleId.value) ?? copyArticles.value[0],
 )
 
+export function copyProgressFor(
+  article: CopyArticleRecord | undefined,
+  scheme: CopySchemeId = settings.copySchemeId,
+): CopyProgress | undefined {
+  return scheme === 'wubi86' ? article?.wubi86 : article
+}
+
+export const activeCopyProgress = computed(() => copyProgressFor(activeArticle.value))
 export const activeDoc = computed(() => currentDoc.value)
 
 export const currentCopyItem = computed(() => {
-  const article = activeArticle.value
+  if (copyState.loading) return undefined
+  const article = activeCopyProgress.value
   if (!article) return undefined
   return currentDoc.value.items[article.cursor]
 })
 
 export const previewCopyItems = computed(() => {
-  const article = activeArticle.value
+  if (copyState.loading) return []
+  const article = activeCopyProgress.value
   if (!article) return []
   const hint = copyHintState.value
   if (hint.previewCount <= 0) return []
@@ -298,79 +323,87 @@ export const copyHintState = computed(() =>
   }),
 )
 
-export const copyNextCode = computed<string | null>(() => {
-  const article = activeArticle.value
-  const item = currentCopyItem.value
-  if (!article || !item || !item.encoded) return null
-  return item.encoded.codes[article.halfCode.length] ?? null
-})
-
-export const copyTypedCodes = computed<string[]>(() => activeArticle.value?.halfCode ?? [])
+export const copyTypedCodes = computed<string[]>(() => activeCopyProgress.value?.halfCode ?? [])
+export const currentCopyEncoding = computed(() => preferredCopyEncoding(currentCopyItem.value, copyTypedCodes.value))
+export const copyNextCode = computed(() => currentCopyEncoding.value?.codes[copyTypedCodes.value.length] ?? null)
 export const copyAwaitingSpace = computed(() =>
-  isCopyCodeReady(currentCopyItem.value?.encoded?.codes, copyTypedCodes.value),
+  isCopyCodeReady(currentCopyItem.value, copyTypedCodes.value),
 )
+const readyToAutoCommit = computed(() => canAutoCommitCopyCode(currentCopyItem.value, copyTypedCodes.value))
 
 export const copyCompletedText = computed<string>(() => {
-  const article = activeArticle.value
+  const article = activeCopyProgress.value
   if (!article) return ''
   return buildCompletedText(currentDoc.value, article.cursor)
 })
 
 export const copyLiveCpm = computed(() => {
-  const stats = activeArticle.value?.stats
+  const stats = activeCopyProgress.value?.stats
   if (!stats) return 0
   return calcCopyCpm(stats.completedHanzi, stats.elapsedMs)
 })
 
 export const copyKeyAccuracy = computed(() => {
-  const stats = activeArticle.value?.stats
+  const stats = activeCopyProgress.value?.stats
   if (!stats) return 1
   return calcCopyKeyAccuracy(stats.correctKeys, stats.totalKeys)
 })
 
 export const copyTopCodeErrors = computed(() => {
-  const stats = activeArticle.value?.stats
+  const stats = activeCopyProgress.value?.stats
   if (!stats) return []
   return topCodeErrors(stats.codeErrors, 5)
 })
 
+let docRevision = 0
+
 async function rebuildCurrentDoc(): Promise<void> {
+  const revision = ++docRevision
   const article = activeArticle.value
   if (!article) {
     currentDoc.value = { rawText: '', items: [], trailing: '' }
+    copyState.loading = false
     return
   }
 
+  const wubi = settings.copySchemeId === 'wubi86'
+  const progress = wubi ? (article.wubi86 ??= createProgress()) : article
   copyState.loading = true
   copyState.error = ''
   try {
-    const fn = await loadPinyin()
-    const doc = buildCopyDocument(
-      article.rawText,
-      (hanziRun) => {
+    let doc: CopyDocument
+    if (wubi) {
+      const { buildWubi86CopyDocument } = await import('../core/wubi86.ts')
+      doc = buildWubi86CopyDocument(article.rawText, progress.overrides)
+    } else {
+      const fn = await loadPinyin()
+      doc = buildCopyDocument(article.rawText, (hanziRun) => {
         const res = fn(hanziRun, { type: 'array', toneType: 'none', v: true })
         if (Array.isArray(res)) return res.map((s) => String(s))
         return splitSyllables(String(res))
-      },
-      article.overrides,
-    )
+      }, progress.overrides)
+    }
+    if (revision !== docRevision) return
     currentDoc.value = doc
-    if (article.cursor > doc.items.length) {
-      article.cursor = doc.items.length
+    if (progress.cursor > doc.items.length) {
+      progress.cursor = doc.items.length
     }
-    if (article.maxReachedCursor > doc.items.length) {
-      article.maxReachedCursor = doc.items.length
+    if (progress.maxReachedCursor > doc.items.length) {
+      progress.maxReachedCursor = doc.items.length
     }
-    if (doc.items.length > 0 && article.cursor >= doc.items.length) {
+    if (doc.items.length > 0 && progress.cursor >= doc.items.length) {
       copyState.phase = 'completed'
-      article.halfCode = []
+      progress.halfCode = []
     } else if (copyState.phase === 'completed') {
       copyState.phase = 'idle'
     }
   } catch (err) {
-    copyState.error = `拼音解析失败：${err instanceof Error ? err.message : String(err)}`
+    if (revision === docRevision) {
+      currentDoc.value = { rawText: '', items: [], trailing: '' }
+      copyState.error = `生成编码失败：${err instanceof Error ? err.message : String(err)}`
+    }
   } finally {
-    copyState.loading = false
+    if (revision === docRevision) copyState.loading = false
   }
 }
 
@@ -381,8 +414,8 @@ function stopTicker(): void {
   }
 }
 
-function flushElapsedTime(now = Date.now()): void {
-  const article = activeArticle.value
+function flushElapsedTime(now = Date.now(), scheme = settings.copySchemeId): void {
+  const article = copyProgressFor(activeArticle.value, scheme)
   if (!article || copyState.phase !== 'running' || lastTickAt <= 0) return
   const delta = now - lastTickAt
   lastTickAt = now
@@ -441,7 +474,7 @@ function flashCopy(code: string, kind: 'wrong' | 'right'): void {
 }
 
 function playCopySound(kind: 'hit' | 'miss' | 'complete'): void {
-  if (!settings.soundEnabled) return
+  if (!settings.copySoundEnabled) return
   if (kind === 'hit') sound.hit()
   else if (kind === 'miss') sound.miss()
   else sound.complete()
@@ -507,8 +540,8 @@ export async function initCopyMode(options?: { forceReload?: boolean }): Promise
 }
 
 export function startOrResumeCopy(): void {
-  const article = activeArticle.value
-  if (!article) return
+  const article = activeCopyProgress.value
+  if (!article || copyState.loading || currentDoc.value.items.length === 0) return
   if (article.cursor >= currentDoc.value.items.length && currentDoc.value.items.length > 0) {
     copyState.phase = 'completed'
     return
@@ -516,7 +549,7 @@ export function startOrResumeCopy(): void {
   copyState.phase = 'running'
   copyState.pauseReason = ''
   startTicker()
-  if (!settings.copyConfirmWithSpace && copyAwaitingSpace.value) pressCopyCode('Space')
+  if (!settings.copyConfirmWithSpace && readyToAutoCommit.value) pressCopyCode('Space')
 }
 
 export function pauseCopy(reason: 'manual' | 'tab-hidden' | 'idle' = 'manual'): void {
@@ -537,8 +570,8 @@ export function toggleCopyPause(): void {
 }
 
 export function resetCopyArticle(): void {
-  const article = activeArticle.value
-  if (!article) return
+  const article = activeCopyProgress.value
+  if (!article || copyState.loading) return
   stopTicker()
   article.cursor = 0
   article.maxReachedCursor = 0
@@ -573,6 +606,7 @@ export async function importCopyArticle(title: string, rawText: string): Promise
   }
 
   const record = createArticleRecord(title, normalized)
+  pauseCopy('manual')
   copyArticles.value = [record, ...copyArticles.value]
   activeCopyArticleId.value = record.id
   copyState.phase = 'idle'
@@ -599,6 +633,7 @@ export async function selectCopyArticle(id: string): Promise<void> {
 }
 
 export async function deleteCopyArticle(id: string): Promise<void> {
+  if (activeCopyArticleId.value === id) pauseCopy('manual')
   const next = copyArticles.value.filter((a) => a.id !== id)
   if (next.length === 0) {
     next.push(createArticleRecord('默认示例文本', DEFAULT_SAMPLE_TEXT, 'copy-default'))
@@ -615,8 +650,8 @@ export async function deleteCopyArticle(id: string): Promise<void> {
 
 /** 更新当前位置的拼音或双拼两键编码并保存 */
 export async function updateCurrentCopyOverride(override: CopyOverride | null): Promise<boolean> {
-  const article = activeArticle.value
-  if (!article) return false
+  const article = activeCopyProgress.value
+  if (!article || copyState.loading) return false
   const idx = article.cursor
   if (idx < 0 || idx >= currentDoc.value.items.length) return false
 
@@ -637,8 +672,8 @@ export async function updateCurrentCopyOverride(override: CopyOverride | null): 
 }
 
 export function pressCopyCode(code: string): void {
-  if (copyState.phase !== 'running') return
-  const article = activeArticle.value
+  if (copyState.phase !== 'running' || copyState.loading) return
+  const article = activeCopyProgress.value
   if (!article) return
 
   const res = applyCopyKey(
@@ -692,8 +727,9 @@ export function pressCopyCode(code: string): void {
 }
 
 export function backspaceCopyKey(): void {
+  if (copyState.loading) return
   if (copyState.phase !== 'running' && copyState.phase !== 'completed') return
-  const article = activeArticle.value
+  const article = activeCopyProgress.value
   if (!article) return
 
   const wasCompleted = copyState.phase === 'completed'
@@ -732,8 +768,23 @@ watch(copyGuideLevel, () => {
 })
 
 watch(() => settings.copyConfirmWithSpace, (enabled) => {
-  if (!enabled && copyAwaitingSpace.value) pressCopyCode('Space')
+  if (!enabled && readyToAutoCommit.value) pressCopyCode('Space')
 })
+
+watch(() => settings.copySchemeId, (_, previous) => {
+  if (!initialized) return
+  flushElapsedTime(Date.now(), previous)
+  stopTicker()
+  copyState.phase = 'idle'
+  copyState.pauseReason = ''
+  copyState.manualRevealed = false
+  copyState.currentCharFailed = false
+  copyState.stalled = false
+  copyState.flashWrong = null
+  copyState.flashRight = null
+  persistCopyState()
+  void rebuildCurrentDoc()
+}, { flush: 'sync' })
 
 /** 供辅助展示：把键码数组转为字母数组 */
 export function codesToDisplayLetters(codes: readonly string[]): string[] {

@@ -229,7 +229,7 @@ export function encode(rawSyllable: string): Encoded | null {
 export const xiaoheScheme: Scheme = {
   id: 'xiaohe',
   name: '小鹤双拼',
-  description: '声母和韵母各一键',
+  description: '全部拼音组合 · 声母 + 韵母各一键',
   keyRows: KEY_ROWS,
   zeroInitial: ZERO_INITIAL,
   encode,

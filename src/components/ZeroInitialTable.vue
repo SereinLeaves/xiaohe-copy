@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 零声母表（a / ai / an / ang … 的整音节编码），与键位图一起显示。 */
-import type { Scheme } from '../core/schemes/types.ts'
+import type { Scheme } from '../core/schemes/index.ts'
 
 defineProps<{ scheme: Scheme }>()
 

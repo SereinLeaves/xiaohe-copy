@@ -5,12 +5,14 @@
  * 所以「图上标的」和「程序判的」不可能不一致。
  */
 import { computed } from 'vue'
-import type { KeyDef, Scheme } from '../core/schemes/types.ts'
+import type { KeyDef, Scheme } from '../core/schemes/index.ts'
 import { initialsOfKey } from '../core/schemes/xiaohe.ts'
 
 const props = withDefaults(
   defineProps<{
     scheme: Scheme
+    /** 五笔显示物理键帽，不沿用双拼的声韵标记。 */
+    plainKeys?: boolean
     /** 已按对的键码 */
     typed?: string[]
     /** 下一键应该按的键码 */
@@ -55,7 +57,7 @@ function finalLabel(final: string): string {
 const maxError = computed(() => Math.max(1, ...Object.values(props.keyErrors)))
 
 function keyClass(key: KeyDef): Record<string, boolean> {
-  const hasMapping = key.initials.length > 0 || key.finals.length > 0
+  const hasMapping = props.plainKeys ? /^[A-Y]$/i.test(key.letter) : key.initials.length > 0 || key.finals.length > 0
   return {
     'is-empty': !hasMapping,
     'is-typed': props.typed.includes(key.code),
@@ -86,13 +88,14 @@ function heatStyle(key: KeyDef): Record<string, string> {
         :class="keyClass(key)"
         :style="heatStyle(key)"
         :title="`按 ${key.letter} 键`"
+        :disabled="plainKeys && !/^[A-Y]$/i.test(key.letter)"
         @click="emit('press', key.code)"
       >
         <span class="top">
           <span class="letter">{{ key.letter }}</span>
-          <span v-if="initialLabel(key)" class="initial">{{ initialLabel(key) }}</span>
+          <span v-if="!plainKeys && initialLabel(key)" class="initial">{{ initialLabel(key) }}</span>
         </span>
-        <span class="finals">
+        <span v-if="!plainKeys" class="finals">
           <span v-for="f in key.finals" :key="f" class="final">{{ finalLabel(f) }}</span>
         </span>
       </button>

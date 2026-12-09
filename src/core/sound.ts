@@ -2,7 +2,7 @@
  * 极简音效：用 WebAudio 现场合成，不依赖任何音频文件。
  *
  * 设计上刻意做得短而轻（正弦波 40~120ms），因为打字练习里音效每秒都在响，
- * 音效可在顶栏关闭。
+ * 稍微长一点就会变成噪音。默认关闭，在「更多设置」里开。
  */
 
 let audio: AudioContext | null = null
@@ -52,5 +52,9 @@ export const sound = {
   /** 完成一道题 */
   complete(): void {
     tone(1180, 60, 'sine', 0.045)
+  },
+  /** 结算时的收尾音 */
+  finish(): void {
+    tone(660, 90, 'sine', 0.045)
   },
 }

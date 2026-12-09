@@ -31,6 +31,7 @@ export function countCopyHanzi(text: string): number {
 }
 
 export type CopyGuideLevel = 'novice' | 'proficient' | 'blind'
+export type CopySchemeId = 'xiaohe' | 'wubi86'
 export type CopyPhase = 'idle' | 'running' | 'paused' | 'completed'
 
 export interface CopyOverride {
@@ -58,6 +59,10 @@ export interface CopyCharItem {
   customCode?: string
   /** 双拼编码结果；无法编码时为 null */
   encoded: Encoded | null
+  /** 当前汉字也可用的其他编码。第一项提示仍取 encoded。 */
+  alternatives?: readonly Encoded[]
+  /** 少于此长度的有效编码需按空格确认。 */
+  minAutoCommitLength?: number
   /** 是否无法用当前双拼方案编码 */
   unencodable: boolean
   /** 是否经过手工纠音/改码 */
@@ -205,6 +210,20 @@ export function buildCopyDocument(
   overrides: Record<number, CopyOverride> = {},
   encodeFn: Scheme['encode'] = encodeXiaohe,
 ): CopyDocument {
+  return buildCopyDocumentByRun(rawText, (run, start) => {
+    const syllables = toSyllables(run)
+    return Array.from(run, (_, offset) =>
+      resolveItemEncoding(syllables[offset] ?? '', overrides[start + offset], encodeFn),
+    )
+  })
+}
+
+type CopyItemEncoding = Omit<CopyCharItem, 'index' | 'char' | 'prefix' | 'unencodable'>
+
+export function buildCopyDocumentByRun(
+  rawText: string,
+  encodeRun: (run: string, start: number) => CopyItemEncoding[],
+): CopyDocument {
   const normalized = normalizeRawText(rawText)
   const segments = segmentForPinyin(normalized)
   const items: CopyCharItem[] = []
@@ -218,20 +237,16 @@ export function buildCopyDocument(
     }
 
     const chars = Array.from(seg.text)
-    const syllables = toSyllables(seg.text)
+    const encodings = encodeRun(seg.text, index)
     for (let i = 0; i < chars.length; i += 1) {
       const char = chars[i]
-      const baseSyllable = syllables[i] ?? ''
-      const resolved = resolveItemEncoding(baseSyllable, overrides[index], encodeFn)
+      const resolved = encodings[i]
       items.push({
         index,
         char,
         prefix: pendingPrefix,
-        syllable: resolved.syllable,
-        customCode: resolved.customCode,
-        encoded: resolved.encoded,
+        ...resolved,
         unencodable: resolved.encoded === null,
-        overridden: resolved.overridden,
       })
       pendingPrefix = ''
       index += 1
@@ -310,9 +325,23 @@ export interface CopyKeyStepResult {
   stats: CopyArticleStats
 }
 
-export function isCopyCodeReady(codes: readonly string[] | undefined, typed: readonly string[]): boolean {
-  if (!codes?.length || codes.length !== typed.length) return false
-  return codes.every((code, index) => code === typed[index])
+function matchingEncodings(item: CopyCharItem | undefined, typed: readonly string[]): Encoded[] {
+  if (!item?.encoded) return []
+  return [item.encoded, ...(item.alternatives ?? [])].filter((encoded) =>
+    encoded.codes.length >= typed.length && typed.every((key, index) => key === encoded.codes[index]),
+  )
+}
+
+export function preferredCopyEncoding(item: CopyCharItem | undefined, typed: readonly string[]): Encoded | null {
+  return matchingEncodings(item, typed)[0] ?? item?.encoded ?? null
+}
+
+export function isCopyCodeReady(item: CopyCharItem | undefined, typed: readonly string[]): boolean {
+  return matchingEncodings(item, typed).some((encoded) => encoded.codes.length === typed.length)
+}
+
+export function canAutoCommitCopyCode(item: CopyCharItem | undefined, typed: readonly string[]): boolean {
+  return typed.length >= (item?.minAutoCommitLength ?? 1) && isCopyCodeReady(item, typed)
 }
 
 /**
@@ -337,8 +366,10 @@ export function applyCopyKey(
   const { items, cursor, maxReachedCursor, halfCode, currentCharFailed, stats } = input
   const item = items[cursor]
   const confirming = code === 'Space'
-  const codeReady = isCopyCodeReady(item?.encoded?.codes, halfCode)
-  const acceptsKey = confirming ? codeReady : !codeReady
+  const candidates = matchingEncodings(item, halfCode)
+  const codeReady = candidates.some((encoded) => encoded.codes.length === halfCode.length)
+  const canExtend = candidates.some((encoded) => encoded.codes.length > halfCode.length)
+  const acceptsKey = confirming ? codeReady : !codeReady || canExtend
   if (!item || !acceptsKey) {
     return {
       cursor,
@@ -365,8 +396,7 @@ export function applyCopyKey(
     }
   }
 
-  const expected = item.encoded.codes[halfCode.length]
-  if (confirming || code === expected) {
+  if (confirming || candidates.some((encoded) => encoded.codes[halfCode.length] === code)) {
     const nextHalf = confirming ? [...halfCode] : [...halfCode, code]
     const nextCombo = stats.combo + 1
     const nextStats: CopyArticleStats = confirming ? { ...stats } : {
@@ -380,7 +410,7 @@ export function applyCopyKey(
       codeErrors: { ...stats.codeErrors },
     }
 
-    if (confirming || (!confirmWithSpace && nextHalf.length === item.encoded.codes.length)) {
+    if (confirming || (!confirmWithSpace && canAutoCommitCopyCode(item, nextHalf))) {
       const nextCursor = cursor + 1
       const newlyCompleted = nextCursor > maxReachedCursor ? nextCursor - maxReachedCursor : 0
       const nextMax = Math.max(maxReachedCursor, nextCursor)
@@ -411,9 +441,8 @@ export function applyCopyKey(
   }
 
   // 按错：保留第一键（halfCode 不清空），记录错键、错字、常错编码
-  const codeLabel = item.syllable
-    ? `${item.encoded.letters.join('')} (${item.syllable})`
-    : item.encoded.letters.join('')
+  const letters = (candidates[0] ?? item.encoded).letters.join('')
+  const codeLabel = item.syllable ? `${letters} (${item.syllable})` : letters
   const nextStats: CopyArticleStats = {
     ...stats,
     totalKeys: stats.totalKeys + 1,

@@ -9,6 +9,7 @@ import { calcCopyCpm, calcCopyKeyAccuracy, type CopyCharItem } from '../core/cop
 import { codeToLetter } from '../core/keys.ts'
 import {
   activeArticle,
+  activeCopyProgress,
   activeDoc,
   COPY_DAILY_GOAL,
   copyAwaitingSpace,
@@ -17,6 +18,8 @@ import {
   copyHintState,
   copyState,
   copyTopCodeErrors,
+  copyTypedCodes,
+  currentCopyEncoding,
   currentCopyItem,
   dailyProgress,
   pauseCopy,
@@ -39,9 +42,17 @@ const overrideSyllable = ref('')
 const overrideCustomCode = ref('')
 const overrideError = ref('')
 const copiedFeedback = ref(false)
+const isWubi = computed(() => settings.copySchemeId === 'wubi86')
+const otherWubiCodes = computed(() => {
+  const item = currentCopyItem.value
+  if (!isWubi.value || !item?.encoded || !copyHintState.value.showCurrentCode) return []
+  return [item.encoded, ...(item.alternatives ?? [])]
+    .filter((encoding) => encoding !== currentCopyEncoding.value)
+    .map((encoding) => encoding.letters.join('').toUpperCase())
+})
 
 const totalHanzi = computed(() => activeDoc.value.items.length)
-const cursor = computed(() => activeArticle.value?.cursor ?? 0)
+const cursor = computed(() => activeCopyProgress.value?.cursor ?? 0)
 const progressPct = computed(() => {
   if (totalHanzi.value === 0) return '0.0%'
   return `${((cursor.value / totalHanzi.value) * 100).toFixed(1)}%`
@@ -61,7 +72,7 @@ const phaseLabel = computed(() => {
   }
 })
 
-const typedLetters = computed(() => (activeArticle.value?.halfCode ?? []).map(codeToLetter))
+const typedLetters = computed(() => copyTypedCodes.value.map(codeToLetter))
 
 /** 窗口化渲染正文，避免超长小说（6000+ 字）一次性渲染过多 DOM */
 const WINDOW_BEFORE = 100
@@ -78,13 +89,13 @@ const visibleItems = computed<CopyCharItem[]>(() =>
 )
 
 const cpmText = computed(() => {
-  const stats = activeArticle.value?.stats
+  const stats = activeCopyProgress.value?.stats
   if (!stats) return '0'
   return calcCopyCpm(stats.completedHanzi, stats.elapsedMs).toFixed(0)
 })
 
 const accuracyText = computed(() => {
-  const stats = activeArticle.value?.stats
+  const stats = activeCopyProgress.value?.stats
   if (!stats) return '100.0%'
   return `${(calcCopyKeyAccuracy(stats.correctKeys, stats.totalKeys) * 100).toFixed(1)}%`
 })
@@ -109,13 +120,14 @@ function openOverrideEditor(): void {
 async function saveOverride(): Promise<void> {
   const syl = overrideSyllable.value.trim()
   const code = overrideCustomCode.value.trim().toLowerCase()
-  if (code && !/^[a-z]{2}$/.test(code)) {
-    overrideError.value = '直接指定双拼码必须是 2 个英文字母（如 vh）'
+  const allowedCode = isWubi.value ? /^[a-y]{1,4}$/ : /^[a-z]{2}$/
+  if (code && !allowedCode.test(code)) {
+    overrideError.value = isWubi.value ? '五笔码请输入 1 到 4 个 A–Y 字母' : '直接指定双拼码必须是 2 个英文字母（如 vh）'
     return
   }
-  const ok = await updateCurrentCopyOverride({ syllable: syl, customCode: code || undefined })
+  const ok = await updateCurrentCopyOverride({ syllable: isWubi.value ? undefined : syl, customCode: code || undefined })
   if (!ok) {
-    overrideError.value = '该拼音无法用小鹤双拼编码，请检查拼写或直接填写 2 位双拼码'
+    overrideError.value = isWubi.value ? '码表未收录此字，请手动填写五笔码' : '该拼音无法用小鹤双拼编码，请检查拼写或直接填写 2 位双拼码'
     return
   }
   showEditOverride.value = false
@@ -167,6 +179,11 @@ watch(currentCopyItem, (item) => {
     overrideSyllable.value = item.syllable
     overrideCustomCode.value = ''
   }
+})
+
+watch([isWubi, () => activeArticle.value?.id], () => {
+  showEditOverride.value = false
+  confirmReset.value = false
 })
 
 defineExpose({ openOverrideEditor, openImport: () => (showImport.value = true) })
@@ -221,7 +238,7 @@ defineExpose({ openOverrideEditor, openImport: () => (showImport.value = true) }
 
     <!-- 主体：原文顺序阅读与逐字高亮区 -->
     <div ref="readerStageRef" class="reader-stage">
-      <div v-if="copyState.loading" class="loading-tip">正在解析文本拼音…</div>
+      <div v-if="copyState.loading" class="loading-tip">正在生成编码…</div>
 
       <div v-else class="reader-box">
         <div v-if="windowRange.start > 0" class="ellipsis-tip">…… 前文已抄写 {{ windowRange.start }} 字 ……</div>
@@ -271,21 +288,22 @@ defineExpose({ openOverrideEditor, openImport: () => (showImport.value = true) }
         <span class="cur-char" :class="{ unencodable: currentCopyItem.unencodable }">{{ currentCopyItem.char }}</span>
         <div class="cur-meta">
           <div class="cur-syllable">
-            {{ currentCopyItem.syllable || '未知读音' }}
-            <span v-if="currentCopyItem.overridden" class="tag">已纠音</span>
+            {{ isWubi ? '五笔 86' : currentCopyItem.syllable || '未知读音' }}
+            <span v-if="currentCopyItem.overridden" class="tag">{{ isWubi ? '已改码' : '已纠音' }}</span>
             <span v-if="currentCopyItem.unencodable" class="tag bad">无法编码</span>
           </div>
-          <div v-if="currentCopyItem.encoded" class="code-row">
+          <div v-if="currentCopyEncoding" class="code-row">
             <InputSlots
               compact
-              :letters="currentCopyItem.encoded.letters"
+              :letters="currentCopyEncoding.letters"
               :typed="typedLetters"
               :revealed="copyHintState.showCurrentCode"
               :highlight-next="copyHintState.highlightNextKey"
             />
             <span v-if="copyAwaitingSpace" class="commit-hint">按<kbd>空格</kbd>上屏</span>
           </div>
-          <div v-else class="unencodable-tip">请点击右侧「纠音 / 改码」补充拼音或两键编码</div>
+          <div v-else class="unencodable-tip">{{ isWubi ? '码表未收录此字，可手动改码' : '请补充拼音或两键编码' }}</div>
+          <div v-if="otherWubiCodes.length" class="other-codes">其他可用码 {{ otherWubiCodes.join(' · ') }}</div>
         </div>
       </div>
 
@@ -301,7 +319,7 @@ defineExpose({ openOverrideEditor, openImport: () => (showImport.value = true) }
         <button v-if="copyGuideLevel === 'blind'" class="btn small" type="button" @click="toggleCopyReveal()">
           {{ copyHintState.showCurrentCode ? '隐藏编码 (Tab)' : '查看编码 (Tab)' }}
         </button>
-        <button class="btn small" type="button" @click="openOverrideEditor()">纠音 / 改码 (F2)</button>
+        <button class="btn small" type="button" @click="openOverrideEditor()">{{ isWubi ? '改码 (F2)' : '纠音 / 改码 (F2)' }}</button>
       </div>
     </div>
 
@@ -312,13 +330,13 @@ defineExpose({ openOverrideEditor, openImport: () => (showImport.value = true) }
     <!-- 内联纠音 / 改码面板 -->
     <div v-if="showEditOverride && currentCopyItem" class="override-bar">
       <span>修正「{{ currentCopyItem.char }}」：</span>
-      <label>
+      <label v-if="!isWubi">
         拼音
         <input v-model="overrideSyllable" type="text" placeholder="如 hang / xing" />
       </label>
       <label>
-        或直接双拼两键
-        <input v-model="overrideCustomCode" type="text" maxlength="2" placeholder="如 hl" />
+        {{ isWubi ? '五笔码' : '或直接双拼两键' }}
+        <input v-model="overrideCustomCode" type="text" :maxlength="isWubi ? 4 : 2" :placeholder="isWubi ? '如 wqiy' : '如 hl'" />
       </label>
       <button class="btn small primary" type="button" @click="saveOverride">保存修正</button>
       <button class="btn small" type="button" @click="restoreDefaultEncoding">恢复默认</button>
@@ -337,11 +355,11 @@ defineExpose({ openOverrideEditor, openImport: () => (showImport.value = true) }
       <div class="stat-item"><strong>{{ cpmText }}</strong><span>字/分</span></div>
       <div class="stat-item"><strong>{{ accuracyText }}</strong><span>按键正确率</span></div>
       <div class="stat-item">
-        <strong>{{ activeArticle?.stats.combo ?? 0 }}</strong>
-        <span>连击（最长 {{ activeArticle?.stats.maxCombo ?? 0 }}）</span>
+        <strong>{{ activeCopyProgress?.stats.combo ?? 0 }}</strong>
+        <span>连击（最长 {{ activeCopyProgress?.stats.maxCombo ?? 0 }}）</span>
       </div>
-      <div class="stat-item"><strong>{{ formatMs(activeArticle?.stats.elapsedMs ?? 0) }}</strong><span>有效时长</span></div>
-      <div class="stat-item"><strong>{{ activeArticle?.stats.errors ?? 0 }}</strong><span>错误击键</span></div>
+      <div class="stat-item"><strong>{{ formatMs(activeCopyProgress?.stats.elapsedMs ?? 0) }}</strong><span>有效时长</span></div>
+      <div class="stat-item"><strong>{{ activeCopyProgress?.stats.errors ?? 0 }}</strong><span>错误击键</span></div>
       <div v-if="copyTopCodeErrors.length > 0" class="error-codes">
         <span class="err-label">常错编码：</span>
         <span v-for="err in copyTopCodeErrors" :key="err.label" class="err-pill">
@@ -624,6 +642,11 @@ defineExpose({ openOverrideEditor, openImport: () => (showImport.value = true) }
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.other-codes {
+  color: var(--text);
+  font: 12px var(--mono);
 }
 
 .commit-hint {

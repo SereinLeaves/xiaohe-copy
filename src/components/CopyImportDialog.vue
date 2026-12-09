@@ -9,6 +9,7 @@ import { countCopyHanzi } from '../core/copy.ts'
 import {
   activeCopyArticleId,
   copyArticles,
+  copyProgressFor,
   copyState,
   deleteCopyArticle,
   importCopyArticle,
@@ -106,7 +107,7 @@ function articleProgressText(cursor: number, rawText: string): string {
             :disabled="copyState.loading || inputHanziCount === 0 || atArticleLimit"
             @click="onImport"
           >
-            {{ copyState.loading ? '正在解析拼音…' : '导入并开始抄写' }}
+            {{ copyState.loading ? '正在生成编码…' : '导入并开始抄写' }}
           </button>
         </div>
       </section>
@@ -123,8 +124,8 @@ function articleProgressText(cursor: number, rawText: string): string {
             <div class="article-info" @click="onSelect(item.id)">
               <div class="article-title">{{ item.title }}</div>
               <div class="article-meta">
-                {{ articleProgressText(item.cursor, item.rawText) }}
-                <span v-if="item.halfCode.length > 0">· 含半码</span>
+                {{ articleProgressText(copyProgressFor(item)?.cursor ?? 0, item.rawText) }}
+                <span v-if="copyProgressFor(item)?.halfCode.length">· 含待上屏按键</span>
               </div>
             </div>
             <button class="btn small" type="button" @click="onSelect(item.id)">
